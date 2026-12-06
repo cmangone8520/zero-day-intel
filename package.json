@@ -1,0 +1,14 @@
+{
+  "name": "zero-day-intel",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Local zero-day intelligence platform: aggregates CISA, NVD, GitHub and Red Hat advisories, with AI exploitability assessments and executive briefings.",
+  "type": "module",
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env server.mjs",
+    "test": "node --disable-warning=ExperimentalWarning --test \"test/*.test.mjs\""
+  },
+  "engines": {
+    "node": ">=22.13"
+  }
+}

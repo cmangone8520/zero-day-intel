@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Zero-Day Intel</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" type="module"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><img src="icon.svg" alt="" width="28" height="28"><span>Zero-Day Intel</span></div>
+    <nav class="tabs" aria-label="Sections">
+      <button type="button" class="tab" data-view="threats" aria-current="page">Threats</button>
+      <button type="button" class="tab" data-view="briefings">Briefings</button>
+      <button type="button" class="tab" data-view="sources">Sources</button>
+    </nav>
+    <div class="refresh">
+      <span id="refresh-text" class="muted" aria-live="polite"></span>
+      <button type="button" id="refresh-btn" class="btn">Refresh feeds</button>
+    </div>
+  </header>
+
+  <div id="banner" class="banner" hidden></div>
+
+  <main>
+    <!-- Threats -->
+    <section id="view-threats" class="view">
+      <div class="stats" id="stats"></div>
+
+      <form class="filters" id="filters" role="search">
+        <input type="search" id="f-q" placeholder="Search CVE, product, vendor…" aria-label="Search" maxlength="100">
+        <label>Period
+          <select id="f-days">
+            <option value="1">Last 24 hours</option>
+            <option value="3">Last 3 days</option>
+            <option value="7" selected>Last 7 days</option>
+            <option value="14">Last 14 days</option>
+            <option value="30">Last 30 days</option>
+          </select>
+        </label>
+        <label>Severity
+          <select id="f-severity">
+            <option value="">Any</option>
+            <option value="critical">Critical</option>
+            <option value="high" selected>High and above</option>
+            <option value="medium">Medium and above</option>
+          </select>
+        </label>
+        <label>Source
+          <select id="f-source">
+            <option value="">All sources</option>
+            <option value="kev">CISA KEV</option>
+            <option value="nvd">NVD</option>
+            <option value="github">GitHub</option>
+            <option value="redhat">Red Hat</option>
+          </select>
+        </label>
+        <label>Sort
+          <select id="f-sort">
+            <option value="priority">Priority</option>
+            <option value="published">Newest</option>
+            <option value="epss">EPSS</option>
+            <option value="cvss">CVSS score</option>
+          </select>
+        </label>
+        <label class="check"><input type="checkbox" id="f-exploited"> Exploited only</label>
+        <button type="button" id="assess-top" class="btn secondary" title="Run AI assessments on the 10 highest-priority unassessed items">Assess top 10 with AI</button>
+      </form>
+
+      <p id="list-summary" class="muted list-summary" aria-live="polite"></p>
+      <div class="table-wrap">
+        <table class="vulns">
+          <thead>
+            <tr>
+              <th scope="col" class="num">Priority</th>
+              <th scope="col">Vulnerability</th>
+              <th scope="col">Severity</th>
+              <th scope="col" class="num" title="EPSS: chance of exploitation in the next 30 days">EPSS</th>
+              <th scope="col">Signals</th>
+              <th scope="col">Published</th>
+            </tr>
+          </thead>
+          <tbody id="vuln-rows"></tbody>
+        </table>
+      </div>
+      <div class="more"><button type="button" id="more" class="btn secondary" hidden>Show more</button></div>
+    </section>
+
+    <!-- Briefings -->
+    <section id="view-briefings" class="view" hidden>
+      <div class="briefing-layout">
+        <aside class="briefing-side">
+          <form id="briefing-form" class="card">
+            <h2>New executive briefing</h2>
+            <p class="muted small">A plain-language summary for leadership of the period's most important threats, written by AI from the collected advisories.</p>
+            <label>Period
+              <select id="b-days">
+                <option value="7" selected>Last 7 days</option>
+                <option value="14">Last 14 days</option>
+                <option value="30">Last 30 days</option>
+              </select>
+            </label>
+            <button type="submit" class="btn" id="b-generate">Write briefing</button>
+          </form>
+          <h2 class="side-title">Past briefings</h2>
+          <ul id="briefing-list" class="briefing-list"></ul>
+        </aside>
+        <article id="briefing" class="briefing card">
+          <p class="muted">Write a briefing, or pick a past one.</p>
+        </article>
+      </div>
+    </section>
+
+    <!-- Sources -->
+    <section id="view-sources" class="view" hidden>
+      <div class="card">
+        <h2>Feeds</h2>
+        <table class="sources">
+          <thead><tr><th scope="col">Source</th><th scope="col">What it provides</th><th scope="col">Last success</th><th scope="col" class="num">Items</th><th scope="col">Status</th></tr></thead>
+          <tbody id="source-rows"></tbody>
+        </table>
+      </div>
+      <div class="card">
+        <h2>Settings</h2>
+        <p class="muted small">Change these in the <code>.env</code> file, then restart the app.</p>
+        <dl id="settings" class="settings"></dl>
+      </div>
+      <div class="card">
+        <h2>Recent CISA advisories</h2>
+        <ul id="alert-list" class="alert-list"></ul>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="detail" class="detail" aria-labelledby="d-title">
+    <div class="detail-head">
+      <div>
+        <p class="detail-id" id="d-id"></p>
+        <h2 id="d-title"></h2>
+      </div>
+      <button type="button" class="icon-btn" id="d-close" aria-label="Close">✕</button>
+    </div>
+    <div id="d-body" class="detail-body"></div>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>
