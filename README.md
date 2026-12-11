@@ -29,7 +29,7 @@ It runs on your computer only (`http://localhost:5200`). There are no dependenci
 
 ## Setup
 
-Requires Node.js 22.13 or later. Check with `node --version`.
+Requires Node.js 22.13 or later. Check with `node --version`. On Windows, follow [WINDOWS-11-SETUP.md](WINDOWS-11-SETUP.md).
 
 ```sh
 git clone https://github.com/cmangone8520/zero-day-intel.git
