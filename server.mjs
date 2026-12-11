@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { extname, join, normalize, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { assess, briefingInput, writeBriefing } from './lib/analysis.mjs';
-import { loadConfig, SEVERITIES } from './lib/config.mjs';
+import { loadConfig, SEVERITIES, PAGE_REFRESH_LIMITS } from './lib/config.mjs';
 import { openDb } from './lib/db.mjs';
 import { SOURCE_NAMES } from './lib/derive.mjs';
 import { createIngestor } from './lib/ingest.mjs';
@@ -85,6 +85,8 @@ export function createApp(config, { openai = createOpenAI(config.openai), fetchI
   const db = openDb(config.dataDir);
   const ingest = createIngestor({ config, db, fetchImpl, sleep, now, log });
   const sinceDays = (days) => new Date(now().getTime() - days * DAY).toISOString();
+  // A value chosen in the dashboard wins over PAGE_REFRESH_MINUTES in .env.
+  const pageRefreshMinutes = () => db.setting('pageRefreshMinutes') ?? config.pageRefreshMinutes;
 
   // ---------- AI assessments (one queue, a few at a time) ----------
   const assessing = { running: false, done: 0, total: 0, failed: 0, lastError: null };
@@ -195,7 +197,9 @@ export function createApp(config, { openai = createOpenAI(config.openai), fetchI
         lookbackDays: config.lookbackDays,
         minSeverity: config.minSeverity,
         refreshHours: config.refreshHours,
-        pageRefreshMinutes: config.pageRefreshMinutes,
+        pageRefreshMinutes: pageRefreshMinutes(),
+        pageRefreshDefault: config.pageRefreshMinutes,
+        pageRefreshChanged: db.setting('pageRefreshMinutes') != null,
         autoAnalyze: config.autoAnalyze,
         nvdApiKey: Boolean(config.nvdApiKey),
         githubToken: Boolean(config.githubToken),
@@ -227,6 +231,21 @@ export function createApp(config, { openai = createOpenAI(config.openai), fetchI
       const days = intParam(body.days, 'days', config.lookbackDays, 1, 3650);
       const ids = db.list({ since: sinceDays(days), minSeverity: config.minSeverity, assessed: false, sort: 'priority', limit: count }).items.map((v) => v.id);
       return { queued: enqueue(ids), assessing: { ...assessing } };
+    },
+
+    // Body: { pageRefreshMinutes: 0 (off) | 5–1440 } to choose, or { pageRefreshMinutes: null } to go back to .env.
+    'PUT /api/settings': async (req) => {
+      const body = await readJson(req);
+      if (!('pageRefreshMinutes' in body)) throw new HttpError(400, 'Nothing to change');
+      const value = body.pageRefreshMinutes;
+      if (value !== null) {
+        const { min, max } = PAGE_REFRESH_LIMITS;
+        if (!Number.isInteger(value) || (value !== 0 && (value < min || value > max))) {
+          throw new HttpError(400, `pageRefreshMinutes must be 0 (off) or a whole number from ${min} to ${max}`);
+        }
+      }
+      db.setSetting('pageRefreshMinutes', value);
+      return { pageRefreshMinutes: pageRefreshMinutes(), pageRefreshDefault: config.pageRefreshMinutes, pageRefreshChanged: value !== null };
     },
 
     'GET /api/alerts': () => ({ alerts: db.alerts({ limit: 40 }) }),

@@ -36,7 +36,7 @@ Open http://localhost:5200. The first refresh starts automatically. Without an N
 a few minutes, because NVD allows only 5 requests every 30 seconds.
 
 While the page is open, the feeds refresh every 20 minutes and the list updates on its own. The header
-shows when the next refresh is due. With the page closed, the app still refreshes every 6 hours (`REFRESH_HOURS`).
+shows when the next refresh is due. Change how often on the **Sources** tab. With the page closed, the app still refreshes every 6 hours (`REFRESH_HOURS`).
 
 Without an OpenAI key, collection, ranking and filtering still work; assessments and briefings are switched off.
 
@@ -53,7 +53,7 @@ All settings live in `.env` (see `.env.example` for the full list with defaults)
 | `LOOKBACK_DAYS` | `14` | How many days of advisories to collect (1–120). |
 | `MIN_SEVERITY` | `high` | Ignore NVD, GitHub and Red Hat items below this. CISA-confirmed exploits are always kept. |
 | `REFRESH_HOURS` | `6` | Automatic refresh interval while the app runs (`0` turns it off). |
-| `PAGE_REFRESH_MINUTES` | `20` | While the dashboard is open in a browser, refresh this often (`0` turns it off, minimum 5). Any refresh restarts the clock, and several open tabs share one refresh. |
+| `PAGE_REFRESH_MINUTES` | `20` | While the dashboard is open in a browser, refresh this often (`0` turns it off, minimum 5). Any refresh restarts the clock, and several open tabs share one refresh. You can also change it on the **Sources** tab, which saves your choice and overrides this setting. |
 | `AUTO_ANALYZE` | `kev` | Automatically assess new CISA-confirmed exploits with AI, or `off`. |
 | `PORT` | `5200` | Local port. |
 | `DATA_DIR` | `./data` | Where the local database (`intel.db`) is kept. |

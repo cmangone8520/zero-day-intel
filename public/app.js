@@ -44,7 +44,7 @@ const fmtDay = (day) => (day ? fmtDate(`${day}T12:00:00Z`) : '—');
 const fmtPct = (p) => (p == null ? '—' : p >= 0.1 ? `${Math.round(p * 100)}%` : `${(p * 100).toFixed(1)}%`);
 function ago(iso) {
   if (!iso) return 'never';
-  const mins = Math.round((Date.now() - Date.parse(iso)) / 60000);
+  const mins = Math.floor((Date.now() - Date.parse(iso)) / 60000);
   if (mins < 1) return 'just now';
   if (mins < 60) return `${mins} min ago`;
   const hours = Math.round(mins / 60);
@@ -113,6 +113,7 @@ async function loadStatus() {
   banner.hidden = !banner.childNodes.length;
   $('#assess-top').disabled = !status.ai.configured || a.running;
   $('#b-generate').disabled = !status.ai.configured;
+  if (!$('#view-sources').hidden) renderPageRefresh(status.settings);  // picks up a change made in another tab
 
   // When background work finishes or makes progress, refresh what's on screen.
   const busy = r.running || a.running;
@@ -528,6 +529,7 @@ function renderSources() {
       h('td', { class: 'date' }, s?.last_success ? ago(s.last_success) : '—'), h('td', { class: 'num' }, s?.last_count != null ? s.last_count.toLocaleString() : '—'), h('td', {}, status));
   }));
   const set = st.settings;
+  renderPageRefresh(set);
   const dl = $('#settings');
   const pair = (k, v) => [h('dt', {}, k), h('dd', {}, v)];
   dl.replaceChildren(...[
@@ -535,12 +537,44 @@ function renderSources() {
     pair('Collection window', `${set.lookbackDays} days (LOOKBACK_DAYS)`),
     pair('Minimum severity kept', `${set.minSeverity} (MIN_SEVERITY); CISA-confirmed exploits are always kept`),
     pair('Automatic refresh', set.refreshHours ? `Every ${set.refreshHours} hours (REFRESH_HOURS)` : 'Off'),
-    pair('Refresh while this page is open', set.pageRefreshMinutes ? `Every ${set.pageRefreshMinutes} minutes (PAGE_REFRESH_MINUTES)` : 'Off'),
     pair('Automatic AI assessment', set.autoAnalyze === 'kev' ? 'New CISA-confirmed exploits (AUTO_ANALYZE)' : 'Off'),
     pair('NVD API key', set.nvdApiKey ? 'Set' : 'Not set: refreshes are slower (NVD_API_KEY, free)'),
     pair('GitHub token', set.githubToken ? 'Set' : 'Not set: 60 requests an hour limit (GITHUB_TOKEN)'),
   ].flat());
 }
+
+const minutesText = (m) => (!m ? 'off' : m % 60 === 0 ? `every ${m / 60 === 1 ? 'hour' : `${m / 60} hours`}` : `every ${m} minutes`);
+
+function renderPageRefresh(set) {
+  const select = $('#page-refresh');
+  if (document.activeElement !== select) {
+    const value = String(set.pageRefreshMinutes);
+    // A value set in .env that isn't one of the choices still shows correctly.
+    if (![...select.options].some((o) => o.value === value)) {
+      select.append(h('option', { value }, minutesText(set.pageRefreshMinutes).replace(/^./, (c) => c.toUpperCase())));
+    }
+    select.value = value;
+  }
+  $('#page-refresh-reset').hidden = !set.pageRefreshChanged;
+  $('#page-refresh-note').textContent = set.pageRefreshChanged
+    ? `Chosen here, which overrides PAGE_REFRESH_MINUTES in .env (${minutesText(set.pageRefreshDefault)}). Applies to every open tab.`
+    : 'From PAGE_REFRESH_MINUTES in .env. A choice made here is saved and applies to every open tab.';
+}
+
+async function savePageRefresh(value) {
+  try {
+    const saved = await api('/api/settings', { method: 'PUT', body: { pageRefreshMinutes: value } });
+    state.autoTriggeredAt = null;
+    toast(saved.pageRefreshMinutes ? `The feeds now refresh ${minutesText(saved.pageRefreshMinutes)} while the dashboard is open.` : 'Refreshing while the dashboard is open is off.');
+  } catch (e) {
+    toast(e.message, true);
+  }
+  await loadStatus().catch(() => {});
+  renderSources();
+}
+$('#page-refresh').addEventListener('change', (e) => { e.target.blur(); savePageRefresh(Number(e.target.value)); });
+$('#page-refresh-reset').addEventListener('click', () => savePageRefresh(null));
+$('#page-refresh-form').addEventListener('submit', (e) => e.preventDefault());
 
 async function loadAlerts() {
   try {
