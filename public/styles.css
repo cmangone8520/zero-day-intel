@@ -316,3 +316,8 @@ tbody tr:last-child td { border-bottom: 0; }
   .card { border: 0; box-shadow: none; padding: 0; }
   .threat .ids button { color: #000; text-decoration: none; }
 }
+
+/* ---------- Settings control ---------- */
+.setting-control { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; margin: 0 0 1rem; padding-bottom: 1rem; border-bottom: 1px solid var(--line); }
+.setting-control label { font-weight: 600; }
+.setting-control p { flex-basis: 100%; margin: 0; }

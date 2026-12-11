@@ -193,3 +193,47 @@ test('local-only protections', async (t) => {
   assert.match(page.headers.get('content-security-policy'), /script-src 'self'/);
   assert.equal(page.headers.get('x-content-type-options'), 'nosniff');
 });
+
+test('the refresh interval can be changed from the dashboard', async (t) => {
+  const app = await startApp({ PAGE_REFRESH_MINUTES: '30' });
+  t.after(app.close);
+  const { call, port } = app;
+  const settings = async () => (await call('GET', '/api/status')).body.settings;
+
+  assert.deepEqual(
+    (({ pageRefreshMinutes, pageRefreshDefault, pageRefreshChanged }) => ({ pageRefreshMinutes, pageRefreshDefault, pageRefreshChanged }))(await settings()),
+    { pageRefreshMinutes: 30, pageRefreshDefault: 30, pageRefreshChanged: false });
+
+  let res = await call('PUT', '/api/settings', { pageRefreshMinutes: 10 });
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.body, { pageRefreshMinutes: 10, pageRefreshDefault: 30, pageRefreshChanged: true });
+  assert.equal((await settings()).pageRefreshMinutes, 10);
+
+  assert.equal((await call('PUT', '/api/settings', { pageRefreshMinutes: 0 })).body.pageRefreshMinutes, 0, '0 turns it off');
+
+  for (const bad of [3, 1441, 12.5, '15', -1, true]) {
+    res = await call('PUT', '/api/settings', { pageRefreshMinutes: bad });
+    assert.equal(res.status, 400, `rejects ${JSON.stringify(bad)}`);
+  }
+  assert.equal((await call('PUT', '/api/settings', {})).status, 400);
+  assert.equal((await call('PUT', '/api/settings', 'pageRefreshMinutes=5', { 'Content-Type': 'text/plain' })).status, 415);
+  assert.equal((await call('PUT', '/api/settings', { pageRefreshMinutes: 5 }, { Origin: 'https://evil.example' })).status, 403);
+  assert.equal((await settings()).pageRefreshMinutes, 0, 'rejected changes leave it alone');
+
+  res = await call('PUT', '/api/settings', { pageRefreshMinutes: null });
+  assert.deepEqual(res.body, { pageRefreshMinutes: 30, pageRefreshDefault: 30, pageRefreshChanged: false }, 'null goes back to .env');
+  assert.ok(port);
+});
+
+test('a dashboard choice is kept after a restart', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'zdi-'));
+  const first = await startApp({ DATA_DIR: dir });
+  await first.call('PUT', '/api/settings', { pageRefreshMinutes: 45 });
+  await first.close();
+  const second = await startApp({ DATA_DIR: dir });
+  try {
+    assert.equal((await second.call('GET', '/api/status')).body.settings.pageRefreshMinutes, 45);
+  } finally {
+    await second.close();
+  }
+});
