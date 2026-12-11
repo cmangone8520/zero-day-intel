@@ -195,6 +195,7 @@ export function createApp(config, { openai = createOpenAI(config.openai), fetchI
         lookbackDays: config.lookbackDays,
         minSeverity: config.minSeverity,
         refreshHours: config.refreshHours,
+        pageRefreshMinutes: config.pageRefreshMinutes,
         autoAnalyze: config.autoAnalyze,
         nvdApiKey: Boolean(config.nvdApiKey),
         githubToken: Boolean(config.githubToken),
