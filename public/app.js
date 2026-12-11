@@ -1,5 +1,7 @@
 // Zero-Day Intel front end. All feed text is untrusted, so it is only ever inserted as text, never as HTML.
 
+import { autoRefreshDue, minutesUntilAutoRefresh } from './auto-refresh.js';
+
 const $ = (sel) => document.querySelector(sel);
 const PAGE = 50;
 const SOURCE_LABEL = { kev: 'CISA KEV', nvd: 'NVD', github: 'GitHub', redhat: 'Red Hat' };
@@ -19,7 +21,7 @@ const STATUS_TEXT = {
   unlikely: 'Exploitation unlikely',
 };
 
-const state = { status: null, offset: 0, items: [], total: 0, briefingId: null, openId: null, wasBusy: false, lastAssessDone: 0 };
+const state = { status: null, offset: 0, items: [], total: 0, briefingId: null, openId: null, wasBusy: false, lastAssessDone: 0, autoTriggeredAt: null };
 
 // ---------- Helpers ----------
 
@@ -95,6 +97,8 @@ async function loadStatus() {
   btn.disabled = r.running;
   btn.textContent = r.running ? 'Refreshing…' : 'Refresh feeds';
   let text = r.running ? (r.step ?? 'Refreshing') : `Updated ${ago(r.last)}`;
+  const next = minutesUntilAutoRefresh({ minutes: status.settings.pageRefreshMinutes, running: r.running, last: r.last }, Date.now());
+  if (next != null) text += next < 1 ? ' · refreshing shortly' : ` · next in ${next} min`;
   if (a.running) text += ` · AI assessing ${a.done} of ${a.total}`;
   $('#refresh-text').textContent = text;
 
@@ -126,10 +130,27 @@ async function poll() {
   let busy = false;
   try {
     busy = await loadStatus();
+    if (!busy && await autoRefresh()) busy = true;
   } catch {
     $('#refresh-text').textContent = 'Can’t reach the app server';
   }
   setTimeout(poll, busy ? 2500 : 30000);
+}
+
+/** Refreshes the feeds when the last refresh is older than PAGE_REFRESH_MINUTES. Returns true if one started. */
+async function autoRefresh() {
+  const r = state.status.refresh;
+  const minutes = state.status.settings.pageRefreshMinutes;
+  if (!autoRefreshDue({ minutes, running: r.running, last: r.last, triggeredAt: state.autoTriggeredAt }, Date.now())) return false;
+  state.autoTriggeredAt = Date.now();
+  try {
+    await api('/api/refresh', { method: 'POST' });
+  } catch {
+    return false;
+  }
+  state.wasBusy = true;
+  await loadStatus();
+  return true;
 }
 
 $('#refresh-btn').addEventListener('click', async () => {
@@ -514,6 +535,7 @@ function renderSources() {
     pair('Collection window', `${set.lookbackDays} days (LOOKBACK_DAYS)`),
     pair('Minimum severity kept', `${set.minSeverity} (MIN_SEVERITY); CISA-confirmed exploits are always kept`),
     pair('Automatic refresh', set.refreshHours ? `Every ${set.refreshHours} hours (REFRESH_HOURS)` : 'Off'),
+    pair('Refresh while this page is open', set.pageRefreshMinutes ? `Every ${set.pageRefreshMinutes} minutes (PAGE_REFRESH_MINUTES)` : 'Off'),
     pair('Automatic AI assessment', set.autoAnalyze === 'kev' ? 'New CISA-confirmed exploits (AUTO_ANALYZE)' : 'Off'),
     pair('NVD API key', set.nvdApiKey ? 'Set' : 'Not set: refreshes are slower (NVD_API_KEY, free)'),
     pair('GitHub token', set.githubToken ? 'Set' : 'Not set: 60 requests an hour limit (GITHUB_TOKEN)'),

@@ -48,6 +48,7 @@ test('refresh, browse, assess and brief', async (t) => {
     assert.equal(status.refresh.running, false);
     assert.equal(status.ai.model, 'gpt-6.2-sol');
     assert.equal(status.settings.githubToken, false);
+    assert.equal(status.settings.pageRefreshMinutes, 20);
     assert.equal(status.assessing.done, 2, 'the two newly exploited CVEs');
     const sent = mock.calls.filter((c) => c.host === 'openai.test');
     assert.equal(sent.length, 2);
