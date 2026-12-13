@@ -161,6 +161,25 @@ test('a rejected key is reported clearly without echoing it', async (t) => {
   assert.ok(!app.bodies.some((b) => b.includes('sk-wrong-key')));
 });
 
+test('assessments dropped after a rate limit can be queued again', async (t) => {
+  const app = await startApp({ AUTO_ANALYZE: 'off' });
+  t.after(app.close);
+  await app.server.refreshNow();
+
+  app.mock.control.fail['openai.test'] = 429;
+  const first = await app.call('POST', '/api/assess-top', { count: 5 });
+  assert.equal(first.body.queued, 5);
+  await app.server.waitForAssessments();
+  const attempts = app.mock.calls.filter((c) => c.host === 'openai.test').length;
+  assert.ok(attempts > 0 && attempts < first.body.queued, 'rate limiting drops pending work');
+
+  delete app.mock.control.fail['openai.test'];
+  const retry = await app.call('POST', '/api/assess-top', { count: 5 });
+  await app.server.waitForAssessments();
+  assert.equal(retry.body.queued, 5);
+  assert.equal((await app.call('GET', '/api/vulns?assessed=0')).body.total, 0);
+});
+
 test('a briefing needs data first', async (t) => {
   const app = await startApp();
   t.after(app.close);
