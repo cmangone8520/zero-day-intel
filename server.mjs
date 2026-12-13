@@ -9,7 +9,7 @@ import { loadConfig, SEVERITIES, PAGE_REFRESH_LIMITS } from './lib/config.mjs';
 import { openDb } from './lib/db.mjs';
 import { SOURCE_NAMES } from './lib/derive.mjs';
 import { createIngestor } from './lib/ingest.mjs';
-import { checkFeedUrl, fetchCustomFeed, MAX_FEEDS, SUGGESTED_FEEDS } from './lib/sources/custom.mjs';
+import { checkFeedUrl, fetchCustomFeed, MAX_FEEDS, pinnedFetch, SUGGESTED_FEEDS } from './lib/sources/custom.mjs';
 import { FeedError } from './lib/sources/http.mjs';
 import { createOpenAI, NotConfiguredError, OpenAIError, redact } from './lib/openai.mjs';
 
@@ -86,7 +86,9 @@ function send(res, status, body, headers = {}) {
  */
 export function createApp(config, { openai = createOpenAI(config.openai), fetchImpl, lookup, sleep, now = () => new Date(), autoRefresh = false, log = console.log } = {}) {
   const db = openDb(config.dataDir);
-  const ingest = createIngestor({ config, db, fetchImpl, lookup, sleep, now, log });
+  // Feeds people add connect only to addresses checked as public. Tests pass fetchImpl and use it for these too.
+  const feedFetch = fetchImpl ? undefined : pinnedFetch(lookup);
+  const ingest = createIngestor({ config, db, fetchImpl, feedFetch, lookup, sleep, now, log });
   const sinceDays = (days) => new Date(now().getTime() - days * DAY).toISOString();
   // A value chosen in the dashboard wins over PAGE_REFRESH_MINUTES in .env.
   const pageRefreshMinutes = () => db.setting('pageRefreshMinutes') ?? config.pageRefreshMinutes;
@@ -100,8 +102,9 @@ export function createApp(config, { openai = createOpenAI(config.openai), fetchI
   async function assessOne(id) {
     const v = db.get(id);
     if (!v) throw new HttpError(404, 'Vulnerability not found');
-    const analysis = await assess(openai, v, db.alertsFor(v.cve), now(), db.feedItemsFor(v.cve));
-    db.setAnalysis(id, analysis, openai.model, now());
+    const feedItems = db.feedItemsFor(v.cve);
+    const analysis = await assess(openai, v, db.alertsFor(v.cve), now(), feedItems);
+    db.setAnalysis(id, analysis, openai.model, now(), feedItems);
     return db.get(id);
   }
 
@@ -152,7 +155,9 @@ export function createApp(config, { openai = createOpenAI(config.openai), fetchI
   // ---------- Automatic refresh ----------
   let timer = null;
   const lastRefresh = () => {
-    const times = Object.values(db.sourceStatus()).map((s) => s.last_attempt).filter(Boolean).sort();
+    // Built-in sources only: adding a feed downloads just that feed, which isn't a refresh of everything.
+    const times = Object.entries(db.sourceStatus()).filter(([source]) => !source.startsWith('feed:'))
+      .map(([, s]) => s.last_attempt).filter(Boolean).sort();
     return times.at(-1) ?? null;
   };
   const nextRefresh = () => {
@@ -286,7 +291,7 @@ export function createApp(config, { openai = createOpenAI(config.openai), fetchI
       if (db.feeds().length >= MAX_FEEDS) throw new HttpError(409, `You can add up to ${MAX_FEEDS} feeds. Remove one first.`);
       let parsed;
       try {
-        parsed = await fetchCustomFeed({ fetch: fetchImpl ?? globalThis.fetch, lookup, config }, url);
+        parsed = await fetchCustomFeed({ fetch: fetchImpl ?? globalThis.fetch, feedFetch, lookup, config }, url);
       } catch (e) {
         if (e instanceof FeedError) throw new HttpError(400, `Couldn't use that feed: ${e.message}`);
         throw e;

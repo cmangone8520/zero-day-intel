@@ -36,7 +36,8 @@ Ubuntu, Chrome Releases and the Zero Day Initiative. Vendor security pages usual
 
 - **Checked when you add it:** the app downloads the feed once, so a wrong address or a page that isn't a
   feed is reported straight away. It names the feed from the feed's own title unless you give a name.
-- **Collected with every refresh:** the newest 200 items of each feed are fetched, and up to 300 are kept.
+- **Collected with every refresh:** the newest 200 items of each feed are fetched, whichever order the feed
+  lists them in, and up to 300 are kept. Adding a feed doesn't postpone the next scheduled refresh.
   A feed that fails shows its own error; the other sources still refresh.
 - **Linked to vulnerabilities:** items that mention a CVE appear under **From your feeds** in that
   vulnerability's details, and their titles are given to its AI assessment. Recent items from all your
@@ -45,6 +46,9 @@ Ubuntu, Chrome Releases and the Zero Day Initiative. Vendor security pages usual
   Removing a feed deletes its items. You can add up to 25 feeds.
 - **Only public HTTPS addresses:** the app refuses `http://` addresses, non-standard ports, and anything on
   this computer or a private network, including names that resolve to private addresses and redirects to them.
+  The app connects only to the addresses it checked, so a name can't switch to a private address in between.
+- **Assessments stay honest:** if the feed items about a CVE change after its AI assessment (new items, or a
+  feed paused or removed), the assessment is marked as out of date, as it is when CISA or NVD data changes.
 
 Feeds are saved in the app's database, so they're kept across restarts.
 

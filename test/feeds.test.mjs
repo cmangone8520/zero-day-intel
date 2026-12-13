@@ -1,12 +1,14 @@
 // Feeds added on the Sources page: parsing, which addresses may be fetched, and the API and refresh around them.
 import assert from 'node:assert/strict';
 import { mkdtemp } from 'node:fs/promises';
+import http from 'node:http';
 import { tmpdir } from 'node:os';
+import { gzipSync } from 'node:zlib';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { loadConfig } from '../lib/config.mjs';
 import { createOpenAI } from '../lib/openai.mjs';
-import { checkFeedUrl, isPrivateAddress, MAX_FEEDS, parseFeed, publicOnly } from '../lib/sources/custom.mjs';
+import { checkFeedUrl, isPrivateAddress, MAX_FEEDS, MAX_ITEMS, parseFeed, pinnedFetch, publicOnly } from '../lib/sources/custom.mjs';
 import { fetchFeed } from '../lib/sources/http.mjs';
 import { createApp } from '../server.mjs';
 import { createMockFeeds, FEEDS_ENV, lookup, NOW } from './mock-feeds.mjs';
@@ -60,6 +62,29 @@ test('RSS 1.0 (RDF) and Atom feeds', () => {
   assert.deepEqual(atom.items.map((i) => [i.link, i.cves]), [['https://c.example/post', ['CVE-2026-3003']]]);
 });
 
+test('relative links are made absolute against the feed address and any xml:base', () => {
+  const atom = parseFeed(`<feed xmlns="http://www.w3.org/2005/Atom" xml:base="https://v.example/advisories/"><title>V</title>
+<entry><title>One</title><link href="one.html"/></entry>
+<entry xml:base="/psirt/"><title>Two</title><link href="two.html"/></entry>
+<entry><title>Bad</title><link href="javascript:alert(1)"/></entry></feed>`, 'https://feeds.v.example/atom.xml');
+  assert.deepEqual(atom.items.map((i) => i.link), ['https://v.example/advisories/one.html', 'https://v.example/psirt/two.html']);
+  const rss = parseFeed('<rss><channel><item><title>R</title><link>/sa/1</link></item></channel></rss>', 'https://r.example/feed.xml');
+  assert.deepEqual(rss.items.map((i) => i.link), ['https://r.example/sa/1']);
+  assert.deepEqual(parseFeed('<rss><channel><item><link>/sa/1</link></item></channel></rss>').items, [], 'no base: left out');
+});
+
+test('feeds listing oldest first still give their newest items, newest first', () => {
+  const day = (i) => new Date(Date.UTC(2026, 0, 1) + i * 86_400_000).toUTCString();
+  const entries = Array.from({ length: 300 }, (_, i) => `<item><title>Item ${i}</title><link>https://o.example/${i}</link><pubDate>${day(i)}</pubDate></item>`);
+  // A later revision of item 5 appears at the end with a newer date: that copy is kept.
+  entries.push(`<item><title>Item 5, revised</title><link>https://o.example/5</link><pubDate>${day(400)}</pubDate></item>`);
+  const { items } = parseFeed(`<rss><channel>${entries.join('')}</channel></rss>`);
+  assert.equal(items.length, MAX_ITEMS);
+  assert.equal(items[0].title, 'Item 5, revised');
+  assert.equal(items[1].link, 'https://o.example/299');
+  assert.equal(items.at(-1).link, 'https://o.example/101');
+});
+
 test('pages that are not feeds are refused, and broken or hostile input stays fast', () => {
   assert.throws(() => parseFeed('<!DOCTYPE html><html><body>hi</body></html>'), /doesn't return an RSS or Atom feed/);
   const started = Date.now();
@@ -105,6 +130,37 @@ test('a redirect to a private address is refused before it is requested', async 
   assert.match(body, /Acme PSIRT/, 'redirects to public sites are followed');
 });
 
+test('feed connections go only to the addresses that passed the check (no DNS rebinding)', async (t) => {
+  const requests = [];
+  const local = http.createServer((req, res) => {
+    requests.push(req.headers.host);
+    res.writeHead(200, { 'Content-Type': 'application/rss+xml', 'Content-Encoding': 'gzip' });
+    res.end(gzipSync('<rss><channel><title>Local</title><item><title>CVE-2026-1001</title><link>https://feed.test/1</link></item></channel></rss>'));
+  });
+  await new Promise((r) => local.listen(0, '127.0.0.1', r));
+  t.after(() => new Promise((r) => local.close(r)));
+  // Plain HTTP to the local server stands in for HTTPS, keeping the address the vetted look-up chose.
+  const request = (url, options, callback) => {
+    const u = new URL(url);
+    return http.request({ ...options, hostname: u.hostname, port: local.address().port, path: u.pathname }, callback);
+  };
+
+  // Allowed: the connection uses the looked-up address, and the compressed feed is read.
+  const loopback = async () => [{ address: '127.0.0.1', family: 4 }];
+  const allowAll = pinnedFetch(loopback, { request, isBlocked: () => false });
+  const { body } = await fetchFeed({ fetch: allowAll }, 'https://feed.test/rss', { as: 'text' });
+  assert.equal(parseFeed(body).items[0].cves[0], 'CVE-2026-1001');
+  assert.equal(requests.length, 1);
+
+  // The name is public when checked, then private when the connection looks it up again: refused, never requested.
+  let lookups = 0;
+  const rebinding = async () => (++lookups === 1 ? [{ address: '203.0.113.7', family: 4 }] : [{ address: '127.0.0.1', family: 4 }]);
+  const ctx = { fetch: pinnedFetch(rebinding, { request }) };
+  await assert.rejects(fetchFeed(ctx, 'https://feed.test/rss', { as: 'text', checkUrl: publicOnly(rebinding) }), /private network/);
+  assert.equal(lookups, 2);
+  assert.equal(requests.length, 1, 'no request reached the private address');
+});
+
 // ---------- API and refresh ----------
 
 test('adding, collecting, linking, pausing, renaming and removing feeds', async (t) => {
@@ -130,6 +186,7 @@ test('adding, collecting, linking, pausing, renaming and removing feeds', async 
     const items = (await call('GET', '/api/feed-items')).body.items;
     assert.deepEqual(items.map((i) => i.link), ['https://vendor.test/adv/1', 'https://vendor.test/adv/2', 'https://atom.test/dsn-1']);
     assert.equal(items[0].feed, 'Acme PSIRT & Friends');
+    assert.equal((await call('GET', '/api/status')).body.refresh.last, null, 'adding a feed is not a full refresh');
   });
 
   await t.test('wrong, duplicate and private addresses are explained, and nothing is stored', async () => {
@@ -187,7 +244,9 @@ test('adding, collecting, linking, pausing, renaming and removing feeds', async 
 
   await t.test('a paused feed is not fetched, and its items are hidden', async () => {
     const { id } = await acme();
+    assert.equal((await call('GET', '/api/vulns/CVE-2026-1001')).body.analysisStale, false);
     assert.equal((await call('PUT', `/api/feeds/${id}`, { enabled: false })).body.enabled, false);
+    assert.equal((await call('GET', '/api/vulns/CVE-2026-1001')).body.analysisStale, true, 'the assessment saw items now hidden');
     mock.calls.length = 0;
     await app.server.refreshNow();
     assert.ok(!mock.calls.some((c) => c.host === 'vendor.test'));
@@ -195,6 +254,7 @@ test('adding, collecting, linking, pausing, renaming and removing feeds', async 
     assert.ok(!(await call('GET', '/api/feed-items')).body.items.some((i) => i.link.startsWith('https://vendor.test')));
     await call('PUT', `/api/feeds/${id}`, { enabled: true });
     assert.equal((await call('GET', '/api/vulns/CVE-2026-1001')).body.feedItems.length, 1, 'kept while paused');
+    assert.equal((await call('GET', '/api/vulns/CVE-2026-1001')).body.analysisStale, false);
   });
 
   await t.test('renaming checks the name; bad changes are refused', async () => {
