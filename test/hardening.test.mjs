@@ -119,7 +119,7 @@ test('CISA notes: text kept, links dropped, and no slow cases', () => {
   }
 });
 
-test('a new data folder and the database files are private to your account', async () => {
+test('a new data folder and the database files are private to your account', { skip: process.platform === 'win32' && 'POSIX file modes are not available on Windows' }, async () => {
   const dir = join(await mkdtemp(join(tmpdir(), 'zdi-perm-')), 'data');
   const db = openDb(dir);
   db.putSource('CVE-2026-1', 'kev', { cve: 'CVE-2026-1', name: 'x', dateAdded: '2026-12-01' }); // creates the -wal file
@@ -128,7 +128,7 @@ test('a new data folder and the database files are private to your account', asy
   db.close();
 });
 
-test('an existing shared folder keeps its permissions, but files from older versions are fixed', async () => {
+test('an existing shared folder keeps its permissions, but files from older versions are fixed', { skip: process.platform === 'win32' && 'POSIX file modes are not available on Windows' }, async () => {
   const dir = await mkdtemp(join(tmpdir(), 'zdi-shared-'));
   chmodSync(dir, 0o755);
   mkdirSync(dir, { recursive: true });

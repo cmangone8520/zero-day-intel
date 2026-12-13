@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
-import { mkdtemp } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { loadConfig } from '../lib/config.mjs';
 import { openDb } from '../lib/db.mjs';
 import { createIngestor } from '../lib/ingest.mjs';
+import { fetchEpss } from '../lib/sources/epss.mjs';
+import { fetchRedhat } from '../lib/sources/redhat.mjs';
 import { createMockFeeds, FEEDS_ENV, NOW } from './mock-feeds.mjs';
 
 async function setup(env = {}) {
@@ -16,6 +18,84 @@ async function setup(env = {}) {
   return { mock, config, db, ingest };
 }
 const SINCE = new Date(NOW.getTime() - 14 * 86_400_000).toISOString();
+
+test('Given an NVD cursor, when page two fails, then the next refresh retries from the last successful window', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'zdi-nvd-'));
+  const config = loadConfig({ ...FEEDS_ENV, DATA_DIR: dir });
+  const db = openDb(dir);
+  t.after(async () => { db.close(); await rm(dir, { recursive: true, force: true }); });
+  const mock = createMockFeeds();
+  let now = NOW;
+  let fail = false;
+  const ingest = createIngestor({ config, db, now: () => now, fetchImpl: (url, init) => {
+    const params = new URL(url).searchParams;
+    if (fail && params.has('lastModStartDate') && Number(params.get('startIndex')) > 0) {
+      return new Response('', { status: 503 });
+    }
+    return mock.fetchImpl(url, init);
+  } });
+  assert.deepEqual((await ingest.refresh()).errors, []);
+  const cursor = db.sourceStatus().nvd.cursor;
+  const ids = () => db.list({ since: SINCE, limit: 50 }).items.map((v) => v.id).sort();
+  const original = ids();
+  now = new Date(+NOW + 60_000);
+  fail = true;
+  assert.match((await ingest.refresh()).errors[0], /NVD.*503/);
+  assert.equal(db.sourceStatus().nvd.cursor, cursor);
+  assert.equal(db.sourceStatus().github.last_success, now.toISOString());
+  assert.deepEqual(ids(), original);
+  now = new Date(+NOW + 120_000);
+  fail = false;
+  mock.calls.length = 0;
+  assert.deepEqual((await ingest.refresh()).errors, []);
+  const requests = mock.calls.filter((c) => new URL(c.url).searchParams.has('lastModStartDate'));
+  assert.equal(requests.length, 2);
+  assert.ok(requests.every((c) => new URL(c.url).searchParams.get('lastModStartDate') === '2026-12-05T11:00:00.000'));
+  assert.equal(db.sourceStatus().nvd.cursor, now.toISOString());
+  assert.deepEqual(ids(), original);
+});
+
+test('Given an expired NVD cursor, when refresh runs, then it fetches the published window and keeps old KEV entries', async (t) => {
+  const { mock, config, db, ingest } = await setup();
+  t.after(async () => { db.close(); await rm(config.dataDir, { recursive: true, force: true }); });
+  db.setSourceStatus('nvd', { cursor: '2026-01-01T00:00:00.000Z' });
+  assert.deepEqual((await ingest.refresh()).errors, []);
+  const nvd = mock.calls.filter((c) => c.host === 'nvd.test').map((c) => new URL(c.url).searchParams);
+  assert.ok(nvd[0].has('pubStartDate'));
+  assert.ok(nvd.every((p) => !p.has('lastModStartDate')));
+  assert.ok(nvd.some((p) => p.get('cveId') === 'CVE-2019-0001'));
+  assert.deepEqual(db.get('CVE-2019-0001').sources, ['kev', 'nvd']);
+});
+
+test('Given Red Hat and EPSS page boundaries, when fetched, then valid results on both sides are returned without fabricating scores', async () => {
+  const config = loadConfig(FEEDS_ENV);
+  const ids = Array.from({ length: 1001 }, (_, i) => `CVE-2026-${8000 + i}`);
+  const pages = [];
+  const redhat = await fetchRedhat({ config, fetch: async (url) => {
+    const params = new URL(url).searchParams;
+    pages.push(Number(params.get('page')));
+    const size = Number(params.get('per_page'));
+    return Response.json(ids.slice((pages.at(-1) - 1) * size, pages.at(-1) * size).map((CVE) => ({ CVE })));
+  } }, { since: NOW });
+  assert.deepEqual(pages, [1, 2]);
+  assert.deepEqual(redhat.map((row) => row.cve), ids);
+
+  const batches = [];
+  const candidates = ids.slice(0, 102);
+  const scores = await fetchEpss({ config, fetch: async (url) => {
+    const batch = new URL(url).searchParams.get('cve').split(',');
+    batches.push(batch);
+    return Response.json({ data: batch.filter((id) => id !== candidates[1]).map((cve) => ({
+      cve, epss: cve === candidates[100] ? 'invalid' : '0.1', percentile: '0.5', date: '2026-12-05',
+    })) });
+  } }, candidates);
+  assert.deepEqual(batches.map((b) => b.length), [100, 2]);
+  assert.deepEqual(batches.flat(), candidates);
+  assert.equal(scores.size, 100);
+  assert.equal(scores.has(candidates[1]), false);
+  assert.equal(scores.has(candidates[100]), false);
+  assert.equal(scores.get(candidates[101]).epss, 0.1);
+});
 
 test('first refresh collects, filters and merges every source', async (t) => {
   const { mock, db, ingest } = await setup();

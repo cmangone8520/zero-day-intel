@@ -147,7 +147,19 @@ only new CISA-confirmed exploits, usually a handful a day. "Assess top 10" runs 
 npm test
 ```
 
-The tests use fake versions of every feed and of OpenAI, so they don't need network access or a key.
+The test runs use local fixtures for every feed and OpenAI, so they do not need external network access or API keys. The Node suite needs no npm dependencies. To also run the browser scenarios, install the test dependency and Chromium once:
+
+```sh
+npm ci
+npx playwright install chromium
+npm run test:browser
+```
+
+GitHub Actions runs the Node suite on Linux and Windows and the browser scenarios on Linux. To measure the Node suite's coverage (excluding test fixtures):
+
+```sh
+node --disable-warning=ExperimentalWarning --experimental-test-coverage --test --test-coverage-exclude="test/**" "test/*.test.mjs"
+```
 
 Code layout:
 
