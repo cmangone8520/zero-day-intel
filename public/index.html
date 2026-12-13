@@ -123,6 +123,21 @@
         </table>
       </div>
       <div class="card">
+        <h2>Your feeds</h2>
+        <p class="muted small">Add RSS or Atom feeds of security advisories, such as your vendors' or your Linux distribution's. They are collected with every refresh. Any CVEs they mention are linked to those vulnerabilities and given to the AI assessment. Only public HTTPS addresses can be added.</p>
+        <table class="sources">
+          <thead><tr><th scope="col">Feed</th><th scope="col">Last success</th><th scope="col" class="num">Items</th><th scope="col">Status</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
+          <tbody id="feed-rows"></tbody>
+        </table>
+        <form id="feed-form" class="feed-form">
+          <input type="url" id="feed-url" placeholder="https://vendor.example/security/advisories.rss" required maxlength="500" aria-label="Feed address">
+          <input type="text" id="feed-name" placeholder="Name (optional)" maxlength="80" aria-label="Feed name (optional)">
+          <button type="submit" class="btn" id="feed-add">Add feed</button>
+        </form>
+        <h3 class="side-title">Suggested feeds</h3>
+        <ul id="feed-suggestions" class="suggestions"></ul>
+      </div>
+      <div class="card">
         <h2>Settings</h2>
         <form id="page-refresh-form" class="setting-control">
           <label for="page-refresh">Refresh the feeds while this dashboard is open</label>
@@ -146,6 +161,10 @@
       <div class="card">
         <h2>Recent CISA advisories</h2>
         <ul id="alert-list" class="alert-list"></ul>
+      </div>
+      <div class="card">
+        <h2>Recent items from your feeds</h2>
+        <ul id="feed-items" class="alert-list"></ul>
       </div>
     </section>
   </main>
