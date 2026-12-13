@@ -141,6 +141,7 @@ export function createMockFeeds() {
       }
       case 'openai.test': {
         if (headers.authorization !== 'Bearer sk-test-SECRET-1234567890') return new Response(JSON.stringify({ error: { message: 'Incorrect API key provided: sk-test****7890' } }), { status: 401 });
+        if (control.openaiReply) return control.openaiReply(init);
         const name = body.response_format.json_schema.name;
         const user = JSON.parse(body.messages[1].content);
         const content = name === 'assessment' ? (control.assessment ?? {

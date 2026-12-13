@@ -133,6 +133,61 @@ test('refresh, browse, assess and brief', async (t) => {
   });
 });
 
+test('Given an incompatible AI provider, when a result violates the schema, then stored intelligence is preserved', async (t) => {
+  const app = await startApp({ AUTO_ANALYZE: 'off' });
+  t.after(app.close);
+  await app.server.refreshNow();
+  const path = '/api/vulns/CVE-2026-4004';
+  const initial = await app.call('POST', `${path}/assess`, {});
+  assert.equal(initial.status, 200);
+  app.mock.control.openaiReply = () => Response.json({
+    choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({
+      ...initial.body.analysis, affected_technologies: [{ ...initial.body.analysis.affected_technologies[0], category: 'other-category' }],
+    }) } }],
+  });
+  const rejected = await app.call('POST', `${path}/assess`, {});
+  assert.equal(rejected.status, 502);
+  assert.match(rejected.body.error, /did not match the requested format/);
+  assert.deepEqual((await app.call('GET', path)).body.analysis, initial.body.analysis);
+
+  app.mock.control.openaiReply = () => Response.json({
+    choices: [{ finish_reason: 'stop', message: { content: '{"headline":"Incomplete","key_threats":[]}' } }],
+  });
+  const briefing = await app.call('POST', '/api/briefings', { days: 7 });
+  assert.equal(briefing.status, 502);
+  assert.match(briefing.body.error, /did not match the requested format/);
+  assert.deepEqual((await app.call('GET', '/api/briefings')).body.briefings, []);
+});
+
+test('Given a provider failure, when an assessment is retried after recovery, then only the valid result is saved', async (t) => {
+  const app = await startApp({ AUTO_ANALYZE: 'off' });
+  t.after(app.close);
+  await app.server.refreshNow();
+  const path = '/api/vulns/CVE-2026-4004';
+  const reply = (message, finish_reason = 'stop') => Response.json({ choices: [{ message, finish_reason }] });
+  const cases = [
+    ['timeout', () => { throw new DOMException('Test timeout', 'TimeoutError'); }, /did not respond in time/],
+    ['refusal', () => reply({ refusal: 'Cannot assess this input' }), /model declined/],
+    ['truncation', () => reply({}, 'length'), /ran out of room/],
+    ['invalid envelope', () => new Response('not JSON'), /unreadable response/],
+    ['missing choice', () => Response.json({ choices: [] }), /unreadable answer/],
+    ['invalid content', () => reply({ content: 'not JSON' }), /unreadable answer/],
+  ];
+  for (const [name, respond, message] of cases) {
+    await t.test(name, async () => {
+      app.mock.control.openaiReply = respond;
+      const failed = await app.call('POST', `${path}/assess`, {});
+      assert.equal(failed.status, 502);
+      assert.match(failed.body.error, message);
+      assert.equal((await app.call('GET', path)).body.analysis, null);
+    });
+  }
+  app.mock.control.openaiReply = null;
+  const retried = await app.call('POST', `${path}/assess`, {});
+  assert.equal(retried.status, 200);
+  assert.deepEqual((await app.call('GET', path)).body.analysis, retried.body.analysis);
+});
+
 test('without an API key: data features work and AI features explain what to do', async (t) => {
   const app = await startApp({ OPENAI_API_KEY: '' });
   t.after(app.close);
