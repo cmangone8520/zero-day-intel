@@ -129,7 +129,9 @@ export function createApp(config, { openai = createOpenAI(config.openai), fetchI
             assessing.failed++;
             assessing.lastError = redact(e.message);
             log(`Assessment of ${id} failed: ${assessing.lastError}`);
-            if (e instanceof NotConfiguredError || (e instanceof OpenAIError && (e.status === 401 || e.status === 429))) queue.length = 0;
+            if (e instanceof NotConfiguredError || (e instanceof OpenAIError && (e.status === 401 || e.status === 429))) {
+              for (const pendingId of queue.splice(0)) queued.delete(pendingId);
+            }
           } finally {
             assessing.done++;
             queued.delete(id);
