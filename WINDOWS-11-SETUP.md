@@ -118,7 +118,7 @@ If a feed shows an error, see [Company networks](#company-networks).
 
 ## 6. Bring your data from the Mac (optional)
 
-Without your old data, the first refresh collects the last 14 days of advisories again. What you'd lose is your AI assessments and briefings, plus the refresh interval if you changed it on the Sources tab. To keep them:
+Without your old data, the first refresh collects the last 14 days of advisories again. What you'd lose is your AI assessments and briefings, plus the feeds you added and the refresh interval if you changed it on the Sources tab. To keep them:
 
 1. On the Mac, stop Zero-Day Intel (Ctrl+C).
 2. Copy the folder `~/code/zero-day-intel/data` to a USB drive or another approved transfer method. It's about 25 MB.

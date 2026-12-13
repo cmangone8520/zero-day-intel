@@ -83,7 +83,7 @@ function show(view) {
   }
   for (const section of document.querySelectorAll('.view')) section.hidden = section.id !== `view-${view}`;
   if (view === 'briefings') loadBriefings();
-  if (view === 'sources') { renderSources(); loadAlerts(); }
+  if (view === 'sources') { renderSources(); loadAlerts(); loadFeeds(); }
 }
 
 // ---------- Status, refresh and polling ----------
@@ -119,7 +119,7 @@ async function loadStatus() {
   const busy = r.running || a.running;
   if ((state.wasBusy && !busy) || (a.running && a.done !== state.lastAssessDone)) {
     loadThreats({ keepPage: true });
-    if (!$('#view-sources').hidden) { renderSources(); loadAlerts(); }
+    if (!$('#view-sources').hidden) { renderSources(); loadAlerts(); loadFeeds(); }
     if (state.openId && $('#detail').open) openDetail(state.openId, { quiet: true });
   }
   state.lastAssessDone = a.done;
@@ -363,6 +363,9 @@ function render(v) {
   if (v.alerts?.length) {
     parts.push(h('h3', {}, 'CISA advisories mentioning it'), h('ul', { class: 'refs' }, v.alerts.map((a) => h('li', {}, link(a.link, a.title), ` · ${fmtDate(a.published)}`))));
   }
+  if (v.feedItems?.length) {
+    parts.push(h('h3', {}, 'From your feeds'), h('ul', { class: 'refs' }, v.feedItems.map((a) => h('li', {}, link(a.link, a.title), ` · ${a.feed} · ${fmtDate(a.published)}`))));
+  }
   const sourceLinks = [
     s.kev && [s.kev.url, 'CISA KEV catalog'], s.nvd && [s.nvd.url, 'NVD'], s.github && [s.github.url, 'GitHub advisory'], s.redhat && [s.redhat.url, 'Red Hat CVE page'],
   ].filter(Boolean);
@@ -586,6 +589,87 @@ async function loadAlerts() {
     toast(e.message, true);
   }
 }
+
+// ---------- Your feeds ----------
+
+const feedStatus = (s) => (!s ? h('span', { class: 'muted' }, 'Not fetched yet')
+  : s.last_error && (!s.last_success || s.last_attempt > s.last_success) ? h('span', { class: 'err' }, s.last_error)
+    : h('span', { class: 'ok' }, 'OK'));
+
+async function feedAction(promise, message) {
+  try {
+    await promise;
+    if (message) toast(message);
+  } catch (e) {
+    toast(e.message, true);
+  }
+  loadFeeds();
+}
+
+function feedRow(f) {
+  const rename = () => {
+    const name = prompt('Name for this feed', f.name);
+    if (name != null && name.trim() && name.trim() !== f.name) feedAction(api(`/api/feeds/${f.id}`, { method: 'PUT', body: { name: name.trim() } }));
+  };
+  const remove = () => {
+    if (confirm(`Remove "${f.name}" and the items collected from it?`)) feedAction(api(`/api/feeds/${f.id}`, { method: 'DELETE' }), `Removed ${f.name}.`);
+  };
+  const toggle = () => feedAction(api(`/api/feeds/${f.id}`, { method: 'PUT', body: { enabled: !f.enabled } }),
+    f.enabled ? `${f.name} is paused: it isn't fetched, and its items are hidden.` : `${f.name} is collected again from the next refresh.`);
+  return h('tr', { class: f.enabled ? '' : 'paused' },
+    h('td', {}, h('strong', {}, f.name), f.enabled ? '' : h('span', { class: 'muted small' }, ' (paused)'), h('div', { class: 'feed-url' }, f.url)),
+    h('td', { class: 'date' }, f.status?.last_success ? ago(f.status.last_success) : '—'),
+    h('td', { class: 'num' }, f.items.toLocaleString()),
+    h('td', {}, f.enabled ? feedStatus(f.status) : h('span', { class: 'muted' }, 'Paused')),
+    h('td', { class: 'feed-actions' },
+      h('button', { type: 'button', class: 'btn secondary', onclick: toggle }, f.enabled ? 'Pause' : 'Resume'), ' ',
+      h('button', { type: 'button', class: 'btn secondary', onclick: rename, 'aria-label': `Rename ${f.name}` }, 'Rename'), ' ',
+      h('button', { type: 'button', class: 'btn danger', onclick: remove, 'aria-label': `Remove ${f.name}` }, 'Remove')));
+}
+
+async function addFeed(url, name, button) {
+  const label = button.textContent;
+  button.disabled = true;
+  button.textContent = 'Checking…';
+  try {
+    const f = await api('/api/feeds', { method: 'POST', body: { url, ...(name ? { name } : {}) } });
+    toast(`Added ${f.name}: ${f.items} item${f.items === 1 ? '' : 's'}, ${f.withCves} mentioning CVEs.`);
+    return true;
+  } catch (e) {
+    toast(e.message, true);
+    return false;
+  } finally {
+    button.disabled = false;
+    button.textContent = label;
+    loadFeeds();
+  }
+}
+
+async function loadFeeds() {
+  try {
+    const [{ feeds, suggestions, max }, { items }] = await Promise.all([api('/api/feeds'), api('/api/feed-items')]);
+    $('#feed-rows').replaceChildren(...(feeds.length ? feeds.map(feedRow)
+      : [h('tr', {}, h('td', { colspan: 5, class: 'muted' }, 'No feeds yet. Add one below, or pick a suggestion.'))]));
+    const full = feeds.length >= max;
+    $('#feed-add').disabled = full;
+    $('#feed-add').title = full ? `You can add up to ${max} feeds` : '';
+    $('#feed-suggestions').replaceChildren(...suggestions.map((sg) => h('li', {},
+      h('div', {}, h('strong', {}, sg.name), h('div', { class: 'muted small' }, sg.about)),
+      sg.added ? h('span', { class: 'muted small' }, 'Added')
+        : h('button', { type: 'button', class: 'btn secondary', disabled: full, onclick: (e) => addFeed(sg.url, sg.name, e.currentTarget) }, 'Add'))));
+    $('#feed-items').replaceChildren(...(items.length ? items.map((a) => h('li', {},
+      link(a.link, a.title), h('div', { class: 'muted small' }, `${a.feed} · ${fmtDate(a.published)}${a.cves.length ? ` · ${a.cves.length} CVE${a.cves.length > 1 ? 's' : ''}` : ''}`)))
+      : [h('li', { class: 'muted' }, feeds.length ? 'None yet.' : 'Add a feed to see its items here.')]));
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+$('#feed-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const ok = await addFeed($('#feed-url').value.trim(), $('#feed-name').value.trim(), $('#feed-add'));
+  if (ok) e.target.reset();
+});
 
 // ---------- Start ----------
 

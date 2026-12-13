@@ -9,6 +9,8 @@ import { loadConfig, SEVERITIES, PAGE_REFRESH_LIMITS } from './lib/config.mjs';
 import { openDb } from './lib/db.mjs';
 import { SOURCE_NAMES } from './lib/derive.mjs';
 import { createIngestor } from './lib/ingest.mjs';
+import { checkFeedUrl, fetchCustomFeed, MAX_FEEDS, SUGGESTED_FEEDS } from './lib/sources/custom.mjs';
+import { FeedError } from './lib/sources/http.mjs';
 import { createOpenAI, NotConfiguredError, OpenAIError, redact } from './lib/openai.mjs';
 
 const PUBLIC = fileURLToPath(new URL('./public/', import.meta.url));
@@ -79,11 +81,12 @@ function send(res, status, body, headers = {}) {
 
 /**
  * @param options.fetchImpl  used for the advisory feeds (tests pass a mock)
+ * @param options.lookup  DNS look-up for feeds added on the Sources page (tests pass a fake)
  * @param options.autoRefresh  refresh on start and on a timer (off in tests)
  */
-export function createApp(config, { openai = createOpenAI(config.openai), fetchImpl, sleep, now = () => new Date(), autoRefresh = false, log = console.log } = {}) {
+export function createApp(config, { openai = createOpenAI(config.openai), fetchImpl, lookup, sleep, now = () => new Date(), autoRefresh = false, log = console.log } = {}) {
   const db = openDb(config.dataDir);
-  const ingest = createIngestor({ config, db, fetchImpl, sleep, now, log });
+  const ingest = createIngestor({ config, db, fetchImpl, lookup, sleep, now, log });
   const sinceDays = (days) => new Date(now().getTime() - days * DAY).toISOString();
   // A value chosen in the dashboard wins over PAGE_REFRESH_MINUTES in .env.
   const pageRefreshMinutes = () => db.setting('pageRefreshMinutes') ?? config.pageRefreshMinutes;
@@ -97,7 +100,7 @@ export function createApp(config, { openai = createOpenAI(config.openai), fetchI
   async function assessOne(id) {
     const v = db.get(id);
     if (!v) throw new HttpError(404, 'Vulnerability not found');
-    const analysis = await assess(openai, v, db.alertsFor(v.cve), now());
+    const analysis = await assess(openai, v, db.alertsFor(v.cve), now(), db.feedItemsFor(v.cve));
     db.setAnalysis(id, analysis, openai.model, now());
     return db.get(id);
   }
@@ -190,6 +193,20 @@ export function createApp(config, { openai = createOpenAI(config.openai), fetchI
     };
   }
 
+  const feedUrl = (value) => {
+    if (typeof value !== 'string') throw new HttpError(400, 'url must be text');
+    try {
+      return checkFeedUrl(value);
+    } catch (e) {
+      throw new HttpError(400, e.message);
+    }
+  };
+  const feedName = (value) => {
+    const name = typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim() : '';
+    if (!name || name.length > 80) throw new HttpError(400, 'The name must be 1 to 80 characters');
+    return name;
+  };
+
   const routes = {
     'GET /api/status': () => ({
       ai: { configured: openai.configured, model: openai.model },
@@ -250,6 +267,38 @@ export function createApp(config, { openai = createOpenAI(config.openai), fetchI
 
     'GET /api/alerts': () => ({ alerts: db.alerts({ limit: 40 }) }),
 
+    // ---------- Feeds added on the Sources page ----------
+    'GET /api/feeds': () => {
+      const status = db.sourceStatus();
+      return {
+        feeds: db.feeds().map((f) => ({ ...f, status: status[`feed:${f.id}`] ?? null })),
+        suggestions: SUGGESTED_FEEDS.map((s) => ({ ...s, added: Boolean(db.feedByUrl(s.url)) })),
+        max: MAX_FEEDS,
+      };
+    },
+    'GET /api/feed-items': () => ({ items: db.feedItems({ limit: 30 }) }),
+    // Body: { url, name? }. The feed is downloaded once first, so a wrong address is reported straight away.
+    'POST /api/feeds': async (req) => {
+      const body = await readJson(req);
+      const url = feedUrl(body.url);
+      const name = body.name == null || body.name === '' ? null : feedName(body.name);
+      if (db.feedByUrl(url)) throw new HttpError(409, 'That feed is already added');
+      if (db.feeds().length >= MAX_FEEDS) throw new HttpError(409, `You can add up to ${MAX_FEEDS} feeds. Remove one first.`);
+      let parsed;
+      try {
+        parsed = await fetchCustomFeed({ fetch: fetchImpl ?? globalThis.fetch, lookup, config }, url);
+      } catch (e) {
+        if (e instanceof FeedError) throw new HttpError(400, `Couldn't use that feed: ${e.message}`);
+        throw e;
+      }
+      if (db.feedByUrl(url)) throw new HttpError(409, 'That feed is already added');
+      const id = db.addFeed({ name: name ?? (parsed.title || new URL(url).hostname), url }, now());
+      db.putFeedItems(id, parsed.items, now());
+      const at = now().toISOString();
+      db.setSourceStatus(`feed:${id}`, { last_attempt: at, last_success: at, last_count: parsed.items.length, last_error: null });
+      return { ...db.feed(id), items: parsed.items.length, withCves: parsed.items.filter((i) => i.cves.length).length, format: parsed.format };
+    },
+
     'GET /api/briefings': () => ({ briefings: db.briefings() }),
     'POST /api/briefings': async (req) => {
       const body = await readJson(req);
@@ -283,12 +332,30 @@ export function createApp(config, { openai = createOpenAI(config.openai), fetchI
       if (!vuln[2] && req.method === 'GET') {
         const v = db.get(id);
         if (!v) throw new HttpError(404, 'Vulnerability not found');
-        return { ...v, alerts: db.alertsFor(v.cve) };
+        return { ...v, alerts: db.alertsFor(v.cve), feedItems: db.feedItemsFor(v.cve) };
       }
       if (vuln[2] && req.method === 'POST') {
         if (!db.has(id)) throw new HttpError(404, 'Vulnerability not found');
         const v = await assessOne(id);
-        return { ...v, alerts: db.alertsFor(v.cve) };
+        return { ...v, alerts: db.alertsFor(v.cve), feedItems: db.feedItemsFor(v.cve) };
+      }
+      throw new HttpError(405, 'Method not allowed');
+    }
+    const feed = path.match(/^\/api\/feeds\/(\d{1,9})$/);
+    if (feed) {
+      const id = Number(feed[1]);
+      if (!db.feed(id)) throw new HttpError(404, 'Feed not found');
+      if (req.method === 'PUT') {
+        // Body: { enabled?: boolean, name?: string }
+        const body = await readJson(req);
+        if (!('enabled' in body) && !('name' in body)) throw new HttpError(400, 'Nothing to change');
+        if ('enabled' in body && typeof body.enabled !== 'boolean') throw new HttpError(400, 'enabled must be true or false');
+        db.updateFeed(id, { enabled: body.enabled, name: 'name' in body ? feedName(body.name) : null });
+        return db.feed(id);
+      }
+      if (req.method === 'DELETE') {
+        db.deleteFeed(id);
+        return { deleted: true };
       }
       throw new HttpError(405, 'Method not allowed');
     }

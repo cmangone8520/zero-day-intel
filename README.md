@@ -15,6 +15,7 @@ It runs on your computer only (`http://localhost:5200`). There are no dependenci
   - **GitHub Advisory Database**: reviewed advisories for open-source packages, with fixed versions.
   - **Red Hat security data**: CVEs affecting Red Hat products and Linux packages, with fixes (RHSAs).
   - **FIRST EPSS**: the probability each CVE is exploited in the next 30 days.
+  - **Your own feeds**: any RSS or Atom feed of security advisories that you add on the **Sources** tab (see below).
 - **Merges** everything about one CVE into a single record and **ranks** it from 0 to 100. CISA-confirmed
   exploitation counts most, then EPSS likelihood, then CVSS severity. Hover over a priority to see why.
 - **AI assessment** (per vulnerability): exploitability rating, exploitation status, attack vector,
@@ -26,6 +27,26 @@ It runs on your computer only (`http://localhost:5200`). There are no dependenci
   Sort by priority, newest, EPSS or CVSS.
 - **Stays current**: while the dashboard is open, the feeds refresh every 20 minutes by default and the
   list updates on its own. Change how often on the **Sources** tab.
+
+## Adding your own feeds
+
+On the **Sources** tab, under **Your feeds**, paste the address of an RSS or Atom feed and choose **Add feed**.
+You can also add one of the suggested feeds with one click: Microsoft, Cisco, Fortinet, Palo Alto Networks,
+Ubuntu, Chrome Releases and the Zero Day Initiative. Vendor security pages usually link to their feed as "RSS".
+
+- **Checked when you add it:** the app downloads the feed once, so a wrong address or a page that isn't a
+  feed is reported straight away. It names the feed from the feed's own title unless you give a name.
+- **Collected with every refresh:** the newest 200 items of each feed are fetched, and up to 300 are kept.
+  A feed that fails shows its own error; the other sources still refresh.
+- **Linked to vulnerabilities:** items that mention a CVE appear under **From your feeds** in that
+  vulnerability's details, and their titles are given to its AI assessment. Recent items from all your
+  feeds are listed at the bottom of the **Sources** tab.
+- **Pause, rename or remove** a feed from its row. A paused feed isn't fetched and its items are hidden.
+  Removing a feed deletes its items. You can add up to 25 feeds.
+- **Only public HTTPS addresses:** the app refuses `http://` addresses, non-standard ports, and anything on
+  this computer or a private network, including names that resolve to private addresses and redirects to them.
+
+Feeds are saved in the app's database, so they're kept across restarts.
 
 ## Setup
 
@@ -83,7 +104,10 @@ settings.
 - `.env` and `data/` are listed in `.gitignore` and are never committed.
 - Keys stay on the server side of the app; the browser never receives them, and they are masked in error messages.
 - The app listens only on `127.0.0.1` and rejects requests from other websites, so a web page you
-  visit can't use your OpenAI credit or read your data through your browser.
+  visit can't use your OpenAI credit or read your data through your browser, or add feeds.
+- Feeds you add are fetched only from public HTTPS sites. Every address and redirect is checked first,
+  so a feed can't make the app contact this computer or your network. Feed text is treated as untrusted:
+  it's shown as plain text, and the AI is told to ignore instructions in it.
 
 ## Costs
 
@@ -109,6 +133,7 @@ only new CISA-confirmed exploits, usually a handful a day. "Assess top 10" runs 
 | A banner says AI assessments are off | `OPENAI_API_KEY` is missing or still a placeholder in `.env`. Set it and restart. |
 | "OpenAI rejected the API key" | The key is wrong or was revoked. Create a new one in your OpenAI account. |
 | A feed shows an error on the **Sources** tab | Usually a temporary outage or rate limit at that source. The next refresh tries again. Without `GITHUB_TOKEN`, GitHub allows 60 requests an hour. |
+| A feed can't be added | The message says why. "Doesn't return an RSS or Atom feed" means the address is a web page: look on it for an "RSS" link. A feed that redirects to an `http://` address can't be used; try the same address with `https://`. |
 | Refreshes are slow | Add a free `NVD_API_KEY`. |
 | "Unexpected host" | Open the app as `http://localhost:5200` or `http://127.0.0.1:5200`. |
 
@@ -124,7 +149,8 @@ Code layout:
 
 - `server.mjs`: the HTTP server and API routes
 - `lib/config.mjs`: settings from `.env`
-- `lib/sources/`: one module per feed, plus `http.mjs`, the shared download helpers
+- `lib/sources/`: one module per feed, plus `http.mjs`, the shared download helpers, and `custom.mjs`,
+  the feeds you add (parsing, address checks and suggestions)
 - `lib/ingest.mjs`: refresh orchestration
 - `lib/derive.mjs` and `lib/severity.mjs`: merging, severity and priority scoring
 - `lib/db.mjs`: the SQLite database (Node's built-in `node:sqlite`), including settings changed in the dashboard
